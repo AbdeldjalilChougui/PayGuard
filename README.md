@@ -129,6 +129,7 @@ Details and threat model: [docs/DESIGN.md](docs/DESIGN.md).
 | `server/` | One Node service: demo vendors, Gemini agent, faucet, crank |
 | `mcp/` | MCP server for any MCP client |
 | `web/` | Dashboard: Vite, React, Tailwind, Solana wallet adapter |
+| `tests/` | SDK unit tests |
 | `scripts/` | Devnet setup, demo reset, end-to-end test, key export |
 
 ## Run it locally
@@ -156,6 +157,7 @@ Terminal agent: `pnpm agent "Prepare a short market brief on Solana"` or
 ### Tests
 
 ```bash
+pnpm test           # SDK unit tests: agent fetch, paywall, budgets (no RPC, no keys)
 pnpm test:program   # 8 LiteSVM tests: every rule, escrow path, deadline and signer check
 pnpm e2e            # 9 devnet checks through the running server, no LLM
 ```
@@ -175,3 +177,5 @@ Render free plan, front end and back end: see
   the agent falls back to the next model in `GEMINI_MODEL`.
 - PayGuard grew out of [SolWarden](https://github.com/AbdeldjalilChougui/SolWarden)
   (MLH Solana Hackathon, November 2026), which had the firewall layer only.
+
+MIT licence.

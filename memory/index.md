@@ -3,7 +3,7 @@ tags:
   - memory
   - index
   - payguard
-last_updated: 2026-11-09
+last_updated: 2026-12-27
 ---
 
 # PayGuard
@@ -32,6 +32,6 @@ Safe shopping for AI agents on Solana: marketplace (vendor reputation) + firewal
 - [[scripts]] — setup, demo reset, e2e, key export
 
 ## To revisit
-- Not committed yet; not deployed to Render yet
+- Not deployed to Render yet
 - Vendor URLs on-chain point at localhost until setup is re-run with PUBLIC_BASE_URL
 - Future: vendor staking/slashing, Token-2022, per-vendor time windows

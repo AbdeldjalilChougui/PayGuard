@@ -3,7 +3,7 @@ tags:
   - memory
   - module
   - payguard
-last_updated: 2026-11-09
+last_updated: 2026-12-27
 related_files:
   - "sdk/src/agent.ts"
   - "sdk/src/vendor.ts"
@@ -16,8 +16,8 @@ related_files:
 **Purpose:** `@payguard/sdk`, isomorphic (Node + browser), used by server, MCP, scripts and web.
 
 ## Key files
-- `program.ts` — IDL, PDAs, fetchers, `reputation`, `RULE_TEXT`, `parseError`
-- `agent.ts` — `PayGuardAgent.fetch(url)`: 402 → escrow → verify receipt → accept/dispute/refund
+- `program.ts` — IDL, PDAs, fetchers, `reputation`, `spentNow` (counters as the program would see them after 24h), `RULE_TEXT`, `parseError`
+- `agent.ts` — `PayGuardAgent.fetch(url)`: 402 → `invalidInvoice` → escrow → verify receipt → accept/dispute; `recover` refunds or disputes a failed delivery
 - `vendor.ts` — `paywall(opts, handler)`, `verifyPayment`, `postReceipt`, `invoice`
 - `crank.ts` — `crankOnce`, `startCrank`; `tx.ts` — `send` (audit = skipPreflight)
 - `x402.ts` — payment messages and base64 headers
