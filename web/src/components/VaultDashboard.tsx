@@ -8,6 +8,7 @@ import {
   explorerAddr,
   fetchVault,
   isDelivered,
+  spentNow,
   toUnits,
   vaultAgents,
   vaultEscrows,
@@ -156,7 +157,7 @@ function Escrows({ escrows, now }: { escrows: Row<EscrowState>[]; now: number })
 function AgentCard({ row, isOwner, program, onDone }: { row: Row<AgentState>; isOwner: boolean; program: PayGuardProgram; onDone: () => void }) {
   const a = row.account;
   const [busy, setBusy] = useState(false);
-  const spent = fromUnits(a.spentToday);
+  const spent = fromUnits(spentNow(a));
   const limit = fromUnits(a.dailyLimit);
   const owner = useAnchorWallet()?.publicKey;
 
@@ -203,7 +204,7 @@ function AgentCard({ row, isOwner, program, onDone }: { row: Row<AgentState>; is
       <ul className="mt-2 grid gap-2 text-sm">
         {a.rules.map((r) => {
           const cap = fromUnits(r.dailyCap);
-          const used = fromUnits(r.spentToday);
+          const used = fromUnits(spentNow(a, r.spentToday));
           return (
             <li key={r.vendor.toBase58()}>
               <div className="flex justify-between">

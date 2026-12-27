@@ -14,6 +14,7 @@
     "sdk/src",
     "server",
     "scripts",
-    "mcp"
+    "mcp",
+    "tests"
   ]
 }

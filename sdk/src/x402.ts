@@ -35,6 +35,15 @@ export type PaymentPayload = {
 /** Returned by the vendor in the X-PAYMENT-RESPONSE header (base64 JSON). */
 export type PaymentResponse = { success: boolean; escrow: string; receipt: string; receiptHash: string; error?: string };
 
+/** Null when a server's payment offer can be paid, else what is wrong with it. */
+export function invalidInvoice(r: PaymentRequirements): string | null {
+  if (typeof r.payTo !== "string" || !r.payTo) return "no vendor address";
+  if (!/^[1-9]\d{0,19}$/.test(String(r.maxAmountRequired))) return "the amount is not a positive whole number";
+  if (BigInt(r.maxAmountRequired) > 0xffff_ffff_ffff_ffffn) return "the amount does not fit a token transfer";
+  if (!/^[0-9a-f]{32}$/i.test(String(r.extra?.nonce))) return "the nonce is not 16 bytes of hex";
+  return null;
+}
+
 // btoa/atob exist in browsers and Node 16+; UTF-8 safe through TextEncoder.
 const b64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)));

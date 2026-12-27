@@ -114,6 +114,16 @@ export const allEscrows = (p: PayGuardProgram) => acc(p).escrow.all() as Promise
 
 export const isDelivered = (e: EscrowState) => "delivered" in e.status;
 
+const DAY_SECONDS = 86_400;
+
+/**
+ * What the program would count as spent right now. The on-chain counters are
+ * only reset by the next payment, so after 24h they still show the old window.
+ */
+export function spentNow(policy: Pick<AgentState, "dayStart" | "spentToday">, counter: BN = policy.spentToday, nowSeconds = Date.now() / 1000): BN {
+  return nowSeconds - policy.dayStart.toNumber() >= DAY_SECONDS ? new BN(0) : counter;
+}
+
 /** Share of finished sales the vendor delivered without refund or dispute. */
 export function reputation(v: Pick<VendorState, "delivered" | "refunded" | "disputed">) {
   const done = v.delivered.toNumber() + v.refunded.toNumber() + v.disputed.toNumber();

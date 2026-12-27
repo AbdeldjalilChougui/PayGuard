@@ -17,6 +17,7 @@ import {
   isDelivered,
   reputation,
   sha256,
+  spentNow,
   toHex,
   vaultTokenOf,
   type EscrowState,
@@ -24,7 +25,7 @@ import {
   type VendorState,
 } from "./program.js";
 import { send, type TxResult } from "./tx.js";
-import { SCHEME, decodeHeader, encodeHeader, type PaymentPayload, type PaymentRequired, type PaymentResponse } from "./x402.js";
+import { SCHEME, decodeHeader, encodeHeader, invalidInvoice, type PaymentPayload, type PaymentRequired, type PaymentResponse } from "./x402.js";
 
 export type Outcome = "accepted" | "disputed" | "refunded" | "blocked" | "failed";
 
@@ -56,7 +57,7 @@ export const jsonValidator: Validator = (body, contentType) => {
   try {
     const v = JSON.parse(body);
     if (!v || typeof v !== "object") return "empty response";
-    if ("error" in v) return `vendor error: ${String(v.error)}`;
+    if (v.error) return `vendor error: ${String(v.error)}`;
     return true;
   } catch {
     return "response is not valid JSON";
@@ -129,18 +130,19 @@ export class PayGuardAgent {
     if (!policy || !vault) throw new Error("agent policy or vault not found");
     const bal = await this.connection.getTokenAccountBalance(vault.tokenAccount);
     const d = this.opts.decimals;
+    const spent = spentNow(policy);
     return {
       paused: policy.paused || vault.paused,
       perPaymentCap: fromUnits(policy.perTxCap, d),
       dailyLimit: fromUnits(policy.dailyLimit, d),
-      spentToday: fromUnits(policy.spentToday, d),
-      leftToday: fromUnits(policy.dailyLimit.sub(policy.spentToday), d),
+      spentToday: fromUnits(spent, d),
+      leftToday: Math.max(0, fromUnits(policy.dailyLimit.sub(spent), d)),
       vaultFree: Number(bal.value.uiAmount ?? 0) - fromUnits(vault.locked, d),
       vendorBudgets: await Promise.all(
         policy.rules.map(async (r) => ({
           vendor: (await this.vendor(r.vendor))?.name ?? r.vendor.toBase58(),
           dailyCap: r.dailyCap.isZero() ? null : fromUnits(r.dailyCap, d),
-          spentToday: fromUnits(r.spentToday, d),
+          spentToday: fromUnits(spentNow(policy, r.spentToday), d),
         })),
       ),
     };
@@ -212,16 +214,30 @@ export class PayGuardAgent {
     return send(this.connection, [ix], this.opts.agent);
   }
 
-  /** Waits for the receipt deadline, then claims the refund (unless a crank already did). */
-  private async refundWhenExpired(escrow: PublicKey): Promise<TxResult | null> {
+  /**
+   * Gets the money back after a failed delivery: a refund once the receipt
+   * deadline has passed, or a dispute if the vendor posts a receipt after all
+   * (it would be paid at the end of the dispute window otherwise).
+   */
+  private async recover(escrow: PublicKey, purchase: Purchase, code: string, reason: string) {
+    const settle = (r: TxResult, outcome: Outcome, okCode: string) => {
+      if (r.signature) purchase.signatures.push(r.signature);
+      Object.assign(purchase, r.ok ? { outcome, code: okCode, reason } : { outcome: "failed", code: r.code, reason: `${reason}; ${outcome === "disputed" ? "dispute" : "refund"} failed: ${r.message}` });
+    };
     for (;;) {
       const e = await fetchEscrow(this.program, escrow);
-      if (!e) return null; // already settled by the crank
-      if (isDelivered(e)) return null;
+      if (!e) return void Object.assign(purchase, { outcome: "refunded", code, reason }); // the crank did it
+      if (isDelivered(e)) return settle(await this.dispute(escrow, e), "disputed", "Disputed");
       const wait = e.deadline.toNumber() * 1000 - Date.now() + 3000;
-      if (wait <= 0) return this.refundExpired(escrow, e);
+      if (wait <= 0) {
+        const r = await this.refundExpired(escrow, e);
+        // The crank may have settled it a moment before us.
+        if (!r.ok && !(await fetchEscrow(this.program, escrow))) continue;
+        return settle(r, "refunded", code);
+      }
       this.emit({ type: "waiting", message: `vendor did not answer; refund possible in ${Math.ceil(wait / 1000)}s` });
-      await sleep(Math.min(wait, 5000));
+      // Shorter than the shortest dispute window (5s), so a late receipt is seen in time.
+      await sleep(Math.min(wait, 2500));
     }
   }
 
@@ -246,7 +262,18 @@ export class PayGuardAgent {
     const req = required?.accepts?.find((a) => a.scheme === SCHEME);
     if (!req) return { status: 402, body: JSON.stringify(required) };
 
-    const vendorPk = new PublicKey(req.payTo);
+    let invalid = invalidInvoice(req);
+    let vendorPk = PublicKey.default;
+    try {
+      if (!invalid) vendorPk = new PublicKey(req.payTo);
+    } catch {
+      invalid = "the vendor address is not a Solana address";
+    }
+    if (invalid) {
+      const payment: Purchase = { vendor: String(req.payTo ?? ""), vendorName: String(req.extra?.vendorName ?? "unknown vendor"), amount: 0, outcome: "failed", code: "InvalidInvoice", reason: invalid, signatures: [] };
+      this.emit({ type: "settled", purchase: payment });
+      return { status: 402, body: "", payment };
+    }
     const amount = new BN(req.maxAmountRequired);
     const nonce = fromHex(req.extra.nonce);
     const purchase: Purchase = {
@@ -274,12 +301,15 @@ export class PayGuardAgent {
       network: req.network,
       payload: { escrow: opened.escrow.toBase58(), signature: opened.signature, nonce: toHex(nonce) },
     };
+    // Keeps the caller's headers in whatever form they came (object, array, Headers).
+    const headers = new Headers(init.headers);
+    headers.set("X-PAYMENT", encodeHeader(header));
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.opts.responseTimeoutMs ?? 15_000);
     let res: Response | null = null;
     let body = "";
     try {
-      res = await fetch(url, { ...init, signal: ctrl.signal, headers: { ...(init.headers ?? {}), "X-PAYMENT": encodeHeader(header) } });
+      res = await fetch(url, { ...init, signal: ctrl.signal, headers });
       body = await res.text();
     } catch {
       res = null;
@@ -289,13 +319,7 @@ export class PayGuardAgent {
 
     // No delivery: the money is only locked, so wait out the deadline and take it back.
     if (!res || !res.ok) {
-      const refund = await this.refundWhenExpired(opened.escrow);
-      if (refund?.signature) purchase.signatures.push(refund.signature);
-      Object.assign(purchase, {
-        outcome: "refunded",
-        code: "NoDelivery",
-        reason: res ? `vendor answered HTTP ${res.status}` : "vendor did not answer in time",
-      });
+      await this.recover(opened.escrow, purchase, "NoDelivery", res ? `vendor answered HTTP ${res.status}` : "vendor did not answer in time");
       this.emit({ type: "settled", purchase });
       return { status: res?.status ?? 504, body, payment: purchase };
     }
@@ -319,9 +343,7 @@ export class PayGuardAgent {
       if (r.signature) purchase.signatures.push(r.signature);
       Object.assign(purchase, { outcome: r.ok ? "disputed" : "failed", code: r.ok ? "Disputed" : r.code, reason: verdict });
     } else {
-      const refund = await this.refundWhenExpired(opened.escrow);
-      if (refund?.signature) purchase.signatures.push(refund.signature);
-      Object.assign(purchase, { outcome: "refunded", code: "NoReceipt", reason: verdict });
+      await this.recover(opened.escrow, purchase, "NoReceipt", String(verdict));
     }
     this.emit({ type: "settled", purchase });
     return { status: res.status, body, payment: purchase };

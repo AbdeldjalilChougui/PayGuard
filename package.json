@@ -1,6 +1,8 @@
 {
   "name": "payguard",
+  "version": "0.1.1",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "setup": "tsx scripts/setup.ts",
@@ -10,6 +12,7 @@
     "mcp": "tsx mcp/server.ts",
     "web": "pnpm --filter web dev",
     "e2e": "tsx scripts/e2e.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
     "test:program": "cargo build-sbf --manifest-path programs/payguard/Cargo.toml --sbf-out-dir target/test-sbf --arch v0 --tools-version v1.57 && cargo test -p payguard --test escrow",
     "sync:idl": "cp target/idl/payguard.json sdk/src/idl/",
     "typecheck": "tsc --noEmit -p tsconfig.json",

@@ -68,7 +68,7 @@ export function invoice(opts: PaywallOptions, resource: string): PaymentRequired
 export async function verifyPayment(
   opts: Pick<PaywallOptions, "connection" | "authority" | "price" | "decimals">,
   header: string | undefined,
-): Promise<{ ok: true; escrow: PublicKey; state: EscrowState } | { ok: false; reason: string }> {
+): Promise<{ ok: true; escrow: PublicKey; state: EscrowState } | { ok: false; reason: string; retry?: boolean }> {
   const p = decodeHeader<PaymentPayload>(header);
   if (!p || p.scheme !== SCHEME) return { ok: false, reason: "unreadable X-PAYMENT header" };
   let escrow: PublicKey;
@@ -79,10 +79,19 @@ export async function verifyPayment(
   }
   const program = getProgram(opts.connection);
   let state: EscrowState | null = null;
+  let rpcError = false;
   for (let i = 0; i < 6 && !state; i++) {
-    state = await fetchEscrow(program, escrow);
-    if (!state) await sleep(600);
+    if (i) await sleep(600);
+    try {
+      state = await fetchEscrow(program, escrow);
+      rpcError = false;
+    } catch (e) {
+      // Another PayGuard account, or bytes that are not an escrow: Anchor refuses to decode them.
+      if (/discriminator/i.test((e as Error).message)) return { ok: false, reason: "not an escrow" };
+      rpcError = true;
+    }
   }
+  if (rpcError) return { ok: false, reason: "could not read the escrow, try again", retry: true };
   if (!state) return { ok: false, reason: "escrow not found" };
   if (!state.vendor.equals(vendorPda(opts.authority.publicKey))) return { ok: false, reason: "escrow is for another vendor" };
   if (!("locked" in state.status)) return { ok: false, reason: "escrow already used" };
@@ -113,6 +122,7 @@ export function paywall<R extends Req>(opts: PaywallOptions, handler: (req: R) =
     if (!header) return res.status(402).json(invoice(opts, resource));
 
     const paid = await verifyPayment(opts, Array.isArray(header) ? header[0] : header);
+    if (!paid.ok && paid.retry) return res.status(503).json({ error: paid.reason });
     if (!paid.ok) return res.status(402).json({ ...invoice(opts, resource), error: paid.reason });
 
     let body: string;
@@ -122,7 +132,12 @@ export function paywall<R extends Req>(opts: PaywallOptions, handler: (req: R) =
       // Nothing delivered, no receipt: the agent gets its refund after the deadline.
       return res.status(500).json({ error: (e as Error).message });
     }
-    const receipt = await postReceipt(opts.connection, opts.authority, paid.escrow, paid.state.vault, body);
+    let receipt: Awaited<ReturnType<typeof postReceipt>>;
+    try {
+      receipt = await postReceipt(opts.connection, opts.authority, paid.escrow, paid.state.vault, body);
+    } catch (e) {
+      return res.status(503).json({ error: `receipt failed: ${(e as Error).message}` });
+    }
     if (!receipt.ok) return res.status(402).json({ ...invoice(opts, resource), error: `receipt failed: ${receipt.code}` });
     opts.log?.(`${opts.name}: delivered against escrow ${paid.escrow.toBase58().slice(0, 8)}…`);
 
